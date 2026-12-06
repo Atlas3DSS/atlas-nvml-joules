@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atlas-nvml-joules"
+version = "0.1.0"
+description = "Zero-dependency 20 Hz NVML GPU power, energy, and net-Joules-per-token logger and CSV verifier."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []
+authors = [
+  {name = "Atlas 3D"},
+]
+keywords = [
+  "nvml",
+  "gpu-power",
+  "energy",
+  "joules-per-token",
+  "telemetry",
+  "zero-dependency",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: System :: Hardware",
+  "Topic :: Scientific/Engineering",
+]
+
+[project.scripts]
+atlas-nvml-joules = "atlas_nvml_joules.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["atlas_nvml_joules*"]
