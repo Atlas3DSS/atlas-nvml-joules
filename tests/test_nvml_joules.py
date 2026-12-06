@@ -342,6 +342,45 @@ class TestLoggerVerifierAndCli(unittest.TestCase):
             self.assertFalse(miss_res.ok)
             self.assertTrue(any("SUMMARY_MISSING_FIELD" in v for v in miss_res.violations))
 
+            # Regression test: quoted JSON strings ("NaN"/"Infinity"), bools, and non-finite floats must fail closed.
+            nan_audit = audit_window(
+                {
+                    "sample_hz": "NaN",
+                    "cold_idle_s": "NaN",
+                    "nvml_errors": True,
+                    "integral_rel_err": "NaN",
+                    "dt_jitter_cv": "NaN",
+                    "active_power_sd_w": float("nan"),
+                    "net_joules": "Infinity",
+                },
+                min_hz=15.0,
+                min_cold_idle_s=1.0,
+                active_compute=True,
+                target_net_joules=10.0,
+            )
+            self.assertFalse(nan_audit["passed"])
+            self.assertEqual(len(nan_audit["violations"]), 7)
+
+            base_recomp = recompute_csv_trace(good_csv, cold_idle_w=30.0, tokens=10)
+            for field_name, bad_val in (
+                ("cold_idle_w", "NaN"),
+                ("tokens", True),
+                ("net_joules", "NaN"),
+                ("gross_joules", "Infinity"),
+                ("mean_power_w", True),
+                ("net_j_per_tok", "NaN"),
+                ("cold_idle_s", "NaN"),
+                ("nvml_errors", "0"),
+            ):
+                bad_sum = dict(base_recomp)
+                bad_sum["cold_idle_s"] = 3.0
+                bad_sum["nvml_errors"] = 0
+                bad_sum[field_name] = bad_val
+                sp = root / f"bad_{field_name}.json"
+                sp.write_text(json.dumps(bad_sum), encoding="utf-8")
+                vres_q = verify_csv_trace(good_csv, summary_path=sp, min_hz=5.0)
+                self.assertFalse(vres_q.ok, f"{field_name}={bad_val!r} should fail closed")
+
     def test_cli_info_record_and_verify(self) -> None:
         tr_fn = sys.gettrace()
         if tr_fn is not None:

@@ -38,6 +38,19 @@ def _parse_finite(raw: str | None, label: str, row_idx: int) -> float:
     return val
 
 
+def _strict_finite_number(val: Any) -> float | None:
+    """Accept only finite int/float (reject str such as 'NaN', bool, None, or non-finite float)."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    fval = float(val)
+    return fval if math.isfinite(fval) else None
+
+
+def _strict_int(val: Any) -> int | None:
+    """Accept only strict Python int (reject bool, float, str, None)."""
+    return val if type(val) is int else None
+
+
 @dataclass(frozen=True)
 class CsvVerificationResult:
     """Structured outcome of recomputing and auditing an NVML CSV trace."""
@@ -152,23 +165,52 @@ def audit_window(
 ) -> dict[str, Any]:
     """Check NVML telemetry conservation and anti-synthetic-trace invariants."""
     violations: list[str] = []
-    if float(stats.get("sample_hz", 0.0)) < min_hz:
-        violations.append(f"SAMPLE_HZ_LOW:{stats.get('sample_hz')}")
-    if min_cold_idle_s > 0.0 and float(stats.get("cold_idle_s", 0.0)) < min_cold_idle_s:
-        violations.append(f"COLD_IDLE_SHORT:{stats.get('cold_idle_s')}")
-    if int(stats.get("nvml_errors", 0)) > 0:
-        violations.append(f"NVML_ERRORS:{stats.get('nvml_errors')}")
-    if float(stats.get("integral_rel_err", 1.0)) > 1.0e-3:
-        violations.append(f"INTEGRAL_CONSERVATION_ERR:{stats.get('integral_rel_err')}")
-    if require_nonzero_jitter and float(stats.get("dt_jitter_cv", 0.0)) <= 1.0e-4:
-        violations.append(f"SYNTHETIC_ZERO_JITTER:{stats.get('dt_jitter_cv')}")
-    if active_compute and float(stats.get("active_power_sd_w", 0.0)) < min_power_sd_w:
-        violations.append(f"FLATLINE_POWER_SD:{stats.get('active_power_sd_w')}")
+
+    hz = _strict_finite_number(stats.get("sample_hz", 0.0))
+    if hz is None:
+        violations.append(f"NON_FINITE_OR_BAD_TYPE:sample_hz:{stats.get('sample_hz')!r}")
+    elif hz < min_hz:
+        violations.append(f"SAMPLE_HZ_LOW:{hz}")
+
+    idle_s = _strict_finite_number(stats.get("cold_idle_s", 0.0))
+    if idle_s is None:
+        violations.append(f"NON_FINITE_OR_BAD_TYPE:cold_idle_s:{stats.get('cold_idle_s')!r}")
+    elif min_cold_idle_s > 0.0 and idle_s < min_cold_idle_s:
+        violations.append(f"COLD_IDLE_SHORT:{idle_s}")
+
+    nvml_err = _strict_int(stats.get("nvml_errors", 0))
+    if nvml_err is None or nvml_err < 0:
+        violations.append(f"NON_FINITE_OR_BAD_TYPE:nvml_errors:{stats.get('nvml_errors')!r}")
+    elif nvml_err > 0:
+        violations.append(f"NVML_ERRORS:{nvml_err}")
+
+    int_err = _strict_finite_number(stats.get("integral_rel_err", 1.0))
+    if int_err is None:
+        violations.append(f"NON_FINITE_OR_BAD_TYPE:integral_rel_err:{stats.get('integral_rel_err')!r}")
+    elif int_err > 1.0e-3:
+        violations.append(f"INTEGRAL_CONSERVATION_ERR:{int_err}")
+
+    dt_cv = _strict_finite_number(stats.get("dt_jitter_cv", 0.0))
+    if dt_cv is None:
+        violations.append(f"NON_FINITE_OR_BAD_TYPE:dt_jitter_cv:{stats.get('dt_jitter_cv')!r}")
+    elif require_nonzero_jitter and dt_cv <= 1.0e-4:
+        violations.append(f"SYNTHETIC_ZERO_JITTER:{dt_cv}")
+
+    pwr_sd = _strict_finite_number(stats.get("active_power_sd_w", 0.0))
+    if pwr_sd is None:
+        violations.append(f"NON_FINITE_OR_BAD_TYPE:active_power_sd_w:{stats.get('active_power_sd_w')!r}")
+    elif active_compute and pwr_sd < min_power_sd_w:
+        violations.append(f"FLATLINE_POWER_SD:{pwr_sd}")
+
     rel_e: float | None = None
     if target_net_joules is not None and target_net_joules > 0.0:
-        rel_e = abs(float(stats.get("net_joules", 0.0)) - float(target_net_joules)) / float(target_net_joules)
-        if rel_e > target_rel_tol:
-            violations.append(f"TARGET_ENERGY_MISMATCH:{rel_e:.4f}")
+        net_j = _strict_finite_number(stats.get("net_joules", 0.0))
+        if net_j is None:
+            violations.append(f"NON_FINITE_OR_BAD_TYPE:net_joules:{stats.get('net_joules')!r}")
+        else:
+            rel_e = abs(net_j - float(target_net_joules)) / float(target_net_joules)
+            if rel_e > target_rel_tol:
+                violations.append(f"TARGET_ENERGY_MISMATCH:{rel_e:.4f}")
     return {
         "passed": len(violations) == 0,
         "status": "TELEMETRY_AUDIT_OK" if not violations else "TELEMETRY_AUDIT_VIOLATION",
@@ -203,16 +245,33 @@ def verify_csv_trace(
         if not isinstance(summary, dict):
             return CsvVerificationResult(ok=False, n_rows=0, recomputed={}, violations=("SUMMARY_NOT_OBJECT",))
 
-    eff_idle = (
-        float(cold_idle_w)
+    raw_idle = (
+        cold_idle_w
         if cold_idle_w is not None
-        else (float(summary.get("cold_idle_w", 0.0)) if summary is not None else 0.0)
+        else (summary.get("cold_idle_w", 0.0) if summary is not None else 0.0)
     )
-    eff_tokens = (
-        int(tokens)
+    eff_idle = _strict_finite_number(raw_idle)
+    if eff_idle is None or eff_idle < 0.0:
+        return CsvVerificationResult(
+            ok=False,
+            n_rows=0,
+            recomputed={},
+            violations=(f"SUMMARY_BAD_NUMBER:cold_idle_w:{raw_idle!r}",),
+        )
+
+    raw_tokens = (
+        tokens
         if tokens is not None
-        else (int(summary.get("tokens", 0)) if summary is not None else 0)
+        else (summary.get("tokens", 0) if summary is not None else 0)
     )
+    eff_tokens = _strict_int(raw_tokens)
+    if eff_tokens is None or eff_tokens < 0:
+        return CsvVerificationResult(
+            ok=False,
+            n_rows=0,
+            recomputed={},
+            violations=(f"SUMMARY_BAD_NUMBER:tokens:{raw_tokens!r}",),
+        )
 
     try:
         recomp = recompute_csv_trace(csv_path, cold_idle_w=eff_idle, tokens=eff_tokens)
@@ -238,20 +297,27 @@ def verify_csv_trace(
             if field_name not in summary:
                 violations.append(f"SUMMARY_MISSING_FIELD:{field_name}")
                 continue
-            s_val = float(summary[field_name])
+            s_val = _strict_finite_number(summary[field_name])
+            if s_val is None:
+                violations.append(f"SUMMARY_BAD_NUMBER:{field_name}:{summary[field_name]!r}")
+                continue
             r_val = float(recomp[field_name])
             denom = max(1.0e-6, abs(r_val))
             if abs(s_val - r_val) / denom > rel_tol and abs(s_val - r_val) > 5.0e-3:
                 violations.append(f"SUMMARY_MISMATCH:{field_name}:summary={s_val}:recomputed={r_val}")
         if eff_tokens > 0:
             for tok_field in ("gross_j_per_tok", "net_j_per_tok"):
-                s_val = summary.get(tok_field)
+                raw_s = summary.get(tok_field)
                 r_val = recomp.get(tok_field)
-                if s_val is None or r_val is None:
+                if raw_s is None or r_val is None:
                     violations.append(f"SUMMARY_MISSING_FIELD:{tok_field}")
                 else:
+                    s_val = _strict_finite_number(raw_s)
+                    if s_val is None:
+                        violations.append(f"SUMMARY_BAD_NUMBER:{tok_field}:{raw_s!r}")
+                        continue
                     denom = max(1.0e-6, abs(float(r_val)))
-                    if abs(float(s_val) - float(r_val)) / denom > rel_tol and abs(float(s_val) - float(r_val)) > 1.0e-4:
+                    if abs(s_val - float(r_val)) / denom > rel_tol and abs(s_val - float(r_val)) > 1.0e-4:
                         violations.append(f"SUMMARY_MISMATCH:{tok_field}:summary={s_val}:recomputed={r_val}")
 
     return CsvVerificationResult(
